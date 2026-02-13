@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Wind Flying - Space Adventure</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050510;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+            /* Prevents blue highlight on tap and system gestures */
+            touch-action: none;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+
+        #gameCanvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            touch-action: none;
+        }
+
+        #uiLayer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            z-index: 20;
+        }
+
+        .title {
+            font-size: 8vw; /* Responsive font size */
+            max-font-size: 40px;
+            color: #00ffff;
+            text-shadow: 0 0 10px #00ffff, 4px 4px 0px #ff00ff;
+            margin-bottom: 20px;
+            font-weight: bold;
+        }
+
+        .score-hud {
+            position: absolute;
+            top: 5vh;
+            font-size: 10vw;
+            max-font-size: 50px;
+            color: white;
+            font-weight: bold;
+            text-shadow: 2px 2px 0 #000;
+            z-index: 30;
+            pointer-events: none;
+        }
+
+        #statusAlert {
+            position: absolute;
+            top: 15vh;
+            color: #ff00ff;
+            font-size: 6vw;
+            max-font-size: 24px;
+            font-weight: bold;
+            opacity: 0;
+            transition: opacity 0.3s;
+            text-shadow: 0 0 10px #ff00ff;
+            pointer-events: none;
+        }
+
+        .panel {
+            background: rgba(0, 0, 0, 0.9);
+            border: 2px solid #00ffff;
+            padding: 30px;
+            width: 80%;
+            max-width: 400px;
+            border-radius: 15px;
+            box-shadow: 0 0 30px rgba(0, 255, 255, 0.4);
+            pointer-events: auto;
+            display: none;
+        }
+
+        .btn {
+            background: linear-gradient(135deg, #ff00ff, #aa00aa);
+            border: none;
+            padding: 20px 40px;
+            color: white;
+            font-size: 24px;
+            font-family: inherit;
+            font-weight: bold;
+            cursor: pointer;
+            margin-top: 20px;
+            border-radius: 10px;
+            text-transform: uppercase;
+            box-shadow: 0 6px 0 #660066;
+            transition: transform 0.1s;
+            width: 100%; /* Easy to tap on mobile */
+        }
+
+        .btn:active {
+            transform: translateY(4px);
+            box-shadow: 0 2px 0 #660066;
+        }
+
+        .stat-label {
+            color: #aaa;
+            font-size: 18px;
+            margin-top: 15px;
+        }
+        
+        .stat-value {
+            color: #fff;
+            font-size: 32px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="uiLayer">
+        <div id="scoreHud" class="score-hud">0</div>
+        <div id="statusAlert">SPEED UP!</div>
+
+        <div id="startScreen" class="panel" style="display: block;">
+            <div class="title">WIND FLYING</div>
+            <p style="color: #ddd; font-size: 18px;">Tap Anywhere to Fly</p>
+            <button class="btn" onclick="startGame()">Launch</button>
+        </div>
+
+        <div id="gameOverScreen" class="panel">
+            <div class="title" style="color: #ff3333;">CRASHED</div>
+            <div class="stat-label">SCORE</div>
+            <div id="finalScore" class="stat-value">0</div>
+            <div class="stat-label">BEST</div>
+            <div id="highScore" class="stat-value">0</div>
+            <button class="btn" onclick="resetGame()">Try Again</button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    let frames = 0;
+    let score = 0;
+    let highScore = localStorage.getItem('windFlyingHighScore') || 0;
+    let gameState = 'START';
+    let gameSpeed = 3;
+    let speedMultiplier = 1;
+    let currentGap = 160;
+    let pipeWidth = 52;
+    let shipScale = 1.0;
+
+    // Adjusted physics for better mobile feel
+    const gravity = 0.22;
+    const jumpStrength = 4.2;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(type) {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+        if (type === 'jump') {
+            osc.frequency.setValueAtTime(150, now);
+            osc.frequency.exponentialRampToValueAtTime(300, now + 0.1);
+            gain.gain.setValueAtTime(0.05, now);
+            osc.start(now); osc.stop(now + 0.1);
+        } else if (type === 'score') {
+            osc.frequency.setValueAtTime(800, now);
+            osc.frequency.setValueAtTime(1200, now + 0.1);
+            gain.gain.setValueAtTime(0.05, now);
+            osc.start(now); osc.stop(now + 0.2);
+        } else if (type === 'crash') {
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(100, now);
+            gain.gain.setValueAtTime(0.1, now);
+            osc.start(now); osc.stop(now + 0.3);
+        } else if (type === 'speed') {
+            osc.frequency.setValueAtTime(500, now);
+            osc.frequency.exponentialRampToValueAtTime(1000, now + 0.2);
+            gain.gain.setValueAtTime(0.05, now);
+            osc.start(now); osc.stop(now + 0.2);
+        } else if (type === 'upgrade') {
+            osc.frequency.setValueAtTime(200, now);
+            osc.frequency.setValueAtTime(400, now + 0.1);
+            osc.frequency.setValueAtTime(600, now + 0.2);
+            osc.frequency.setValueAtTime(800, now + 0.3);
+            gain.gain.setValueAtTime(0.05, now);
+            osc.start(now); osc.stop(now + 0.4);
+        }
+    }
+
+    const ship = {
+        x: 0,
+        y: 0,
+        baseW: 34,
+        baseH: 24,
+        velocity: 0,
+        rotation: 0,
+        
+        init: function() {
+            this.x = canvas.width * 0.25;
+            this.y = canvas.height / 2;
+        },
+
+        draw: function() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.scale(shipScale, shipScale);
+            
+            let targetRotation = Math.min(Math.PI / 4, Math.max(-Math.PI / 4, (this.velocity * 0.1)));
+            this.rotation += (targetRotation - this.rotation) * 0.1;
+            ctx.rotate(this.rotation);
+
+            // Body
+            ctx.fillStyle = '#00aaff';
+            ctx.fillRect(-12, -8, 24, 16);
+            // Cockpit
+            ctx.fillStyle = '#ff00ff';
+            ctx.fillRect(-4, -8, 16, 16);
+            ctx.fillStyle = '#aa00aa';
+            ctx.fillRect(0, -4, 8, 8);
+            // Wings
+            ctx.fillStyle = '#00ffff';
+            ctx.beginPath();
+            ctx.moveTo(-8, -8); ctx.lineTo(-16, 0); ctx.lineTo(-8, 8);
+            ctx.fill();
+            // Engines
+            ctx.fillStyle = '#444';
+            ctx.fillRect(-14, -6, 4, 4);
+            ctx.fillRect(-14, 2, 4, 4);
+
+            if (gameState === 'PLAYING') {
+                const flicker = Math.random() * 10;
+                ctx.fillStyle = `rgba(255, 165, 0, ${Math.random() * 0.5 + 0.5})`;
+                ctx.beginPath();
+                ctx.moveTo(-14, -4); ctx.lineTo(-24 - (flicker * shipScale), -4); ctx.lineTo(-14, -2);
+                ctx.moveTo(-14, 4); ctx.lineTo(-24 - (flicker * shipScale), 4); ctx.lineTo(-14, 6);
+                ctx.fill();
+            }
+            ctx.restore();
+        },
+        
+        update: function() {
+            this.velocity += gravity;
+            this.y += this.velocity;
+            
+            const halfH = (this.baseH * shipScale) / 2;
+            if (this.y + halfH >= canvas.height || this.y - halfH <= 0) gameOver();
+        },
+        
+        flap: function() {
+            this.velocity = -jumpStrength;
+            playSound('jump');
+            createParticles(this.x - 10, this.y, 8);
+        }
+    };
+
+    const pipes = {
+        position: [],
+        
+        draw: function() {
+            for(let p of this.position) {
+                ctx.fillStyle = '#111';
+                ctx.strokeStyle = '#00ff00';
+                ctx.lineWidth = 3;
+                // Top
+                ctx.fillRect(p.x, 0, p.w, p.y);
+                ctx.strokeRect(p.x, -5, p.w, p.y + 5);
+                // Bottom
+                ctx.fillRect(p.x, p.y + p.gap, p.w, canvas.height - (p.y + p.gap));
+                ctx.strokeRect(p.x, p.y + p.gap, p.w, canvas.height - (p.y + p.gap) + 5);
+                
+                // Neon glow edges
+                ctx.strokeStyle = 'rgba(0, 255, 0, 0.3)';
+                ctx.lineWidth = 8;
+                ctx.strokeRect(p.x, 0, p.w, p.y);
+                ctx.strokeRect(p.x, p.y + p.gap, p.w, canvas.height - (p.y + p.gap));
+            }
+        },
+        
+        update: function() {
+            // Adjust spawning frequency based on speed
+            const spawnFreq = Math.max(45, Math.floor(110 / (speedMultiplier * 0.9)));
+            if (frames % spawnFreq === 0) {
+                this.position.push({
+                    x: canvas.width,
+                    y: Math.random() * (canvas.height - currentGap - 150) + 75,
+                    gap: currentGap,
+                    w: pipeWidth,
+                    passed: false
+                });
+            }
+            for(let i = 0; i < this.position.length; i++) {
+                let p = this.position[i];
+                p.x -= (gameSpeed * speedMultiplier);
+
+                // Collision detection
+                const shipHitW = 10 * shipScale;
+                const shipHitH = 6 * shipScale;
+
+                if (ship.x + shipHitW > p.x && ship.x - shipHitW < p.x + p.w) {
+                    if (ship.y - shipHitH < p.y || ship.y + shipHitH > p.y + p.gap) gameOver();
+                }
+
+                if (p.x + p.w < ship.x && !p.passed) {
+                    score++; p.passed = true;
+                    playSound('score');
+                    
+                    if (score > 0 && score % 10 === 0 && score % 20 !== 0) {
+                        speedMultiplier += 0.15;
+                        showStatusAlert("TEZZZ! SPEED UP");
+                        playSound('speed');
+                    }
+                    
+                    if (score > 0 && score % 20 === 0) {
+                        shipScale += 0.15;
+                        pipeWidth += 12;
+                        currentGap = Math.max(100, currentGap - 8);
+                        showStatusAlert("UPGRADED! MOTA");
+                        playSound('upgrade');
+                    }
+                    
+                    document.getElementById('scoreHud').innerText = score;
+                }
+                if (p.x + p.w <= -50) { this.position.shift(); i--; }
+            }
+        }
+    };
+
+    function showStatusAlert(msg) {
+        const el = document.getElementById('statusAlert');
+        el.innerText = msg;
+        el.style.opacity = '1';
+        setTimeout(() => { el.style.opacity = '0'; }, 2000);
+    }
+
+    const stars = {
+        items: [],
+        init: function() {
+            this.items = [];
+            for(let i=0; i<50; i++) this.items.push({
+                x: Math.random()*canvas.width, 
+                y: Math.random()*canvas.height, 
+                s: Math.random()*2, 
+                v: Math.random()*0.5+0.1
+            });
+        },
+        update: function() {
+            for(let s of this.items) {
+                s.x -= s.v * (gameState === 'PLAYING' ? speedMultiplier * 3 : 1);
+                if(s.x < 0) {
+                    s.x = canvas.width;
+                    s.y = Math.random() * canvas.height;
+                }
+            }
+        },
+        draw: function() {
+            ctx.fillStyle = '#fff';
+            for(let s of this.items) ctx.fillRect(s.x, s.y, s.s, s.s);
+        }
+    };
+
+    let particles = [];
+    function createParticles(x, y, count) {
+        for(let i=0; i<count; i++) particles.push({
+            x, y, 
+            vx: -Math.random()*4, 
+            vy: Math.random()*2-1, 
+            l: 1.0,
+            c: Math.random() > 0.5 ? '#ffaa00' : '#ff00ff'
+        });
+    }
+
+    function loop() {
+        ctx.fillStyle = '#050510';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        stars.update(); stars.draw();
+
+        if (gameState === 'PLAYING') {
+            pipes.update(); pipes.draw();
+            ship.update(); ship.draw();
+            for(let i=0; i<particles.length; i++) {
+                let p = particles[i]; p.x += p.vx; p.y += p.vy; p.l -= 0.04;
+                ctx.fillStyle = p.c; ctx.globalAlpha = p.l;
+                ctx.fillRect(p.x, p.y, 3, 3); ctx.globalAlpha = 1;
+                if(p.l <= 0) { particles.splice(i, 1); i--; }
+            }
+            frames++;
+            requestAnimationFrame(loop);
+        } else {
+            pipes.draw(); ship.draw();
+        }
+    }
+
+    function startGame() {
+        document.getElementById('startScreen').style.display = 'none';
+        document.getElementById('gameOverScreen').style.display = 'none';
+        score = 0; frames = 0; speedMultiplier = 1; currentGap = 160; pipeWidth = 52; shipScale = 1.0;
+        ship.init();
+        ship.velocity = 0;
+        pipes.position = [];
+        gameState = 'PLAYING';
+        document.getElementById('scoreHud').innerText = '0';
+        loop();
+    }
+
+    function gameOver() {
+        if(gameState === 'GAMEOVER') return;
+        gameState = 'GAMEOVER';
+        playSound('crash');
+        if (score > highScore) { highScore = score; localStorage.setItem('windFlyingHighScore', highScore); }
+        document.getElementById('finalScore').innerText = score;
+        document.getElementById('highScore').innerText = highScore;
+        document.getElementById('gameOverScreen').style.display = 'block';
+    }
+
+    function resetGame() { startGame(); }
+    
+    function resize() { 
+        canvas.width = window.innerWidth; 
+        canvas.height = window.innerHeight; 
+        ship.init();
+        stars.init();
+    }
+
+    window.addEventListener('resize', resize);
+    resize();
+    
+    const input = (e) => { 
+        // Stop default browser behavior (scroll/zoom)
+        if(e.cancelable) e.preventDefault();
+        
+        if(gameState === 'PLAYING') {
+            ship.flap(); 
+        } else if (gameState === 'START') {
+            // Allow tapping anywhere on start screen to trigger button logic if needed
+        }
+    };
+
+    // Mobile touch events
+    window.addEventListener('touchstart', input, {passive: false});
+    window.addEventListener('mousedown', (e) => {
+        // Only trigger flap if not clicking a button
+        if(e.target.tagName !== 'BUTTON') input(e);
+    });
+    
+    window.addEventListener('keydown', (e) => { 
+        if(e.code === 'Space' || e.code === 'ArrowUp') input(e); 
+    });
+
+    ship.draw();
+</script>
+</body>
+</html>
